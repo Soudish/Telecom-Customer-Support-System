@@ -1,0 +1,31 @@
+# Node & Frontend dependencies
+frontend/node_modules/
+frontend/.vite/
+frontend/dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Python & Backend
+__pycache__/
+**/__pycache__/**
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.sqlite3-journal
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Environment & local credentials
+.env
+*.env
+backend/.env
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
