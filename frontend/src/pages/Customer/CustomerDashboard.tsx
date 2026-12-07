@@ -915,8 +915,10 @@ export const CustomerDashboard: React.FC = () => {
           {/* Ticket list */}
           <div className="lg:col-span-2">
             <TicketTracker
+              customerId={user?.customer_id || ''}
               tickets={tickets}
               onRefresh={refreshTickets}
+              onStatusMessage={setStatusMsg}
               isRefreshing={isRefreshingTickets}
               highlightedTicketId={highlightedTicketId}
             />

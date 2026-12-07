@@ -181,3 +181,22 @@ def init_db():
             expires_at TEXT NOT NULL
         )
         """)
+
+        # Persistent Session Store (survives server reloads)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_sessions (
+            token TEXT PRIMARY KEY,
+            user_json TEXT NOT NULL,
+            last_activity REAL NOT NULL
+        )
+        """)
+
+        # Ensure escalation columns exist on existing support_ticket databases
+        cursor.execute("PRAGMA table_info(support_ticket)")
+        ticket_cols = {row["name"] for row in cursor.fetchall()}
+        if "is_escalated" not in ticket_cols:
+            cursor.execute("ALTER TABLE support_ticket ADD COLUMN is_escalated INTEGER NOT NULL DEFAULT 0")
+        if "customer_followup" not in ticket_cols:
+            cursor.execute("ALTER TABLE support_ticket ADD COLUMN customer_followup TEXT DEFAULT ''")
+        if "escalated_time" not in ticket_cols:
+            cursor.execute("ALTER TABLE support_ticket ADD COLUMN escalated_time TEXT")

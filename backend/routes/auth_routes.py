@@ -152,13 +152,13 @@ def login(req: UserLoginRequest):
             "active_plan_id": user["active_plan_id"],
             "notification_preference": user["notification_preference"]
         }
-        
-        token = create_session(user_data)
-        return {
-            "message": "Login successful",
-            "token": token,
-            "user": user_data
-        }
+
+    token = create_session(user_data)
+    return {
+        "message": "Login successful",
+        "token": token,
+        "user": user_data
+    }
 
 @router.post("/password-reset-request")
 def password_reset_request(req: PasswordResetRequest):

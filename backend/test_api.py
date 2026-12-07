@@ -294,6 +294,19 @@ def test_full_system_flow():
     ticket_id = tkt_data["ticket_id"]
     print(f"PASS: Ticket {ticket_id} created and auto-assigned to Network specialist ({tkt_data['assigned_agent']}).")
 
+    # 12b. Test Customer Escalation / Follow-Up on Delayed Ticket
+    res_esc = client.post(f"/api/tickets/{ticket_id}/escalate", json={
+        "customer_id": new_cust_id,
+        "followup_note": "Issue has been open for hours, requesting urgent attention."
+    }, headers=new_user_headers)
+    assert res_esc.status_code == 200
+    assert res_esc.json()["is_escalated"] is True
+    assert res_esc.json()["priority"] == "High"
+    res_agt_notifs = client.get("/api/notifications/customer/AGT-202", headers=agent_headers)
+    assert res_agt_notifs.status_code == 200
+    assert any(n["alert_type"] == "Escalation Alert" and ticket_id in n["message_text"] for n in res_agt_notifs.json())
+    print(f"PASS: Customer ticket escalation and agent notification verified for {ticket_id}.")
+
     # 13. Test Support Agent Ticket Status Update & 3-Ticket Threshold (Section 4.3)
     res_in_prog = client.put("/api/tickets/status", json={
         "ticket_id": ticket_id,

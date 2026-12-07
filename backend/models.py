@@ -122,6 +122,10 @@ class TicketUpdateRequest(BaseModel):
     new_status: Literal["Open", "In Progress", "Resolved", "Closed"]
     resolution_notes: str = Field(..., min_length=3)
 
+class TicketEscalateRequest(BaseModel):
+    customer_id: str
+    followup_note: str = Field(..., min_length=3)
+
 # --- Usage Models ---
 class UsageImportRequest(BaseModel):
     customer_id: str

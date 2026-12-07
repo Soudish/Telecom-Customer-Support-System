@@ -115,6 +115,9 @@ export interface SupportTicket {
   agent_name?: string;
   agent_department?: string;
   is_assigned?: number | boolean;
+  is_escalated?: number | boolean;
+  customer_followup?: string;
+  escalated_time?: string;
   resolution_notes: string;
   created_time: string;
   assigned_time?: string;

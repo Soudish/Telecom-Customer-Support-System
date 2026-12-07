@@ -1,19 +1,25 @@
 import React, { useMemo, useState } from 'react';
+import { api } from '../api/client';
 import { SupportTicket } from '../types';
 import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
   Clock,
   MessageSquare,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   UserCheck,
-  AlertCircle,
 } from 'lucide-react';
 
 interface TicketTrackerProps {
+  customerId: string;
   tickets: SupportTicket[];
   onRefresh: () => Promise<void> | void;
+  onStatusMessage?: (msg: { type: 'success' | 'error'; text: string }) => void;
   isRefreshing?: boolean;
   highlightedTicketId?: string | null;
 }
@@ -34,8 +40,32 @@ const STATUS_BADGE_STYLES: Record<SupportTicket['status'], string> = {
   Closed: 'bg-slate-200 text-slate-800 border border-slate-300',
 };
 
+const QUICK_FOLLOWUPS = [
+  'Issue is still unresolved — please prioritize',
+  'Taking longer than expected, requesting update',
+  'Urgent service disruption affecting connectivity',
+];
+
 function isTicketAssigned(ticket: SupportTicket) {
   return Boolean(ticket.is_assigned || ticket.assigned_time);
+}
+
+function getTicketAgeInfo(createdTime: string) {
+  const parsed = new Date(createdTime.replace(' ', 'T'));
+  if (Number.isNaN(parsed.getTime())) {
+    return { label: '', isDelayed: false };
+  }
+  const diffMs = Math.max(0, Date.now() - parsed.getTime());
+  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays >= 1) {
+    return { label: `Open ${diffDays}d`, isDelayed: true };
+  }
+  if (diffHours >= 1) {
+    return { label: `Open ${diffHours}h`, isDelayed: diffHours >= 12 };
+  }
+  const diffMins = Math.max(1, Math.floor(diffMs / (1000 * 60)));
+  return { label: `Open ${diffMins}m`, isDelayed: false };
 }
 
 function getLifecycleStep(ticket: SupportTicket) {
@@ -68,14 +98,20 @@ function getLifecycleStep(ticket: SupportTicket) {
 }
 
 export const TicketTracker: React.FC<TicketTrackerProps> = ({
+  customerId,
   tickets,
   onRefresh,
+  onStatusMessage,
   isRefreshing = false,
   highlightedTicketId = null,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
+  const [escalatingTicketId, setEscalatingTicketId] = useState<string | null>(null);
+  const [followupNote, setFollowupNote] = useState('');
+  const [isSubmittingEscalate, setIsSubmittingEscalate] = useState(false);
+  const [cardFeedback, setCardFeedback] = useState<{ ticketId: string; type: 'success' | 'error'; text: string } | null>(null);
 
   const counts = useMemo(() => {
     const openOrWaiting = tickets.filter((t) => t.status === 'Open' || t.status === 'Waiting').length;
@@ -111,6 +147,38 @@ export const TicketTracker: React.FC<TicketTrackerProps> = ({
     });
   }, [tickets, searchQuery, statusFilter, categoryFilter]);
 
+  const handleEscalateSubmit = async (e: React.FormEvent, ticketId: string) => {
+    e.preventDefault();
+    const trimmed = followupNote.trim();
+    if (trimmed.length < 3) {
+      setCardFeedback({
+        ticketId,
+        type: 'error',
+        text: 'Please enter at least 3 characters or choose a quick follow-up option.',
+      });
+      return;
+    }
+    setCardFeedback(null);
+    setIsSubmittingEscalate(true);
+    try {
+      const res = await api.escalateTicket(ticketId, {
+        customer_id: customerId,
+        followup_note: trimmed,
+      });
+      setEscalatingTicketId(null);
+      setFollowupNote('');
+      setCardFeedback({ ticketId, type: 'success', text: res.message });
+      onStatusMessage?.({ type: 'success', text: res.message });
+      await onRefresh();
+    } catch (err: any) {
+      const msg = err.message || 'Failed to send follow-up';
+      setCardFeedback({ ticketId, type: 'error', text: msg });
+      onStatusMessage?.({ type: 'error', text: msg });
+    } finally {
+      setIsSubmittingEscalate(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-5">
@@ -118,7 +186,7 @@ export const TicketTracker: React.FC<TicketTrackerProps> = ({
           <div>
             <h3 className="font-bold text-slate-900 text-base">Live Ticket Tracker</h3>
             <p className="text-xs text-slate-500">
-              Monitor real-time assignment status, progress stages, and support resolution notes
+              Monitor real-time assignment status, progress stages, and escalate delayed issues
             </p>
           </div>
           <button
@@ -260,6 +328,10 @@ export const TicketTracker: React.FC<TicketTrackerProps> = ({
               const steps = getLifecycleStep(t);
               const assigned = isTicketAssigned(t);
               const isHighlighted = highlightedTicketId === t.ticket_id;
+              const isActiveTicket = !['Resolved', 'Closed'].includes(t.status);
+              const isEscalated = Boolean(t.is_escalated);
+              const ageInfo = isActiveTicket ? getTicketAgeInfo(t.created_time) : { label: '', isDelayed: false };
+              const showEscalateForm = escalatingTicketId === t.ticket_id;
 
               return (
                 <div
@@ -267,6 +339,8 @@ export const TicketTracker: React.FC<TicketTrackerProps> = ({
                   className={`p-5 rounded-2xl border bg-white transition-all shadow-xs ${
                     isHighlighted
                       ? 'border-blue-500 ring-2 ring-blue-500/20'
+                      : isEscalated && isActiveTicket
+                      ? 'border-rose-300'
                       : 'border-slate-200 hover:border-slate-300'
                   }`}
                 >
@@ -282,6 +356,24 @@ export const TicketTracker: React.FC<TicketTrackerProps> = ({
                       <span className={`text-[11px] font-semibold px-2 py-0.5 rounded ${PRIORITY_STYLES[t.priority]}`}>
                         {t.priority} Priority
                       </span>
+                      {isEscalated && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200">
+                          <ArrowUpCircle className="w-3 h-3" /> Escalated
+                        </span>
+                      )}
+                      {ageInfo.label && (
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded ${
+                            ageInfo.isDelayed
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : 'bg-slate-50 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          {ageInfo.label}
+                          {ageInfo.isDelayed ? ' • Delayed' : ''}
+                        </span>
+                      )}
                     </div>
 
                     <span className={`text-xs font-bold px-3 py-1 rounded-full ${STATUS_BADGE_STYLES[t.status]}`}>
@@ -348,24 +440,131 @@ export const TicketTracker: React.FC<TicketTrackerProps> = ({
                     </div>
                   </div>
 
-                  {/* Assignment Status (Privacy-Safe) & Resolution Notes */}
+                  {/* Assignment Status (Privacy-Safe) & Notes */}
                   <div className="p-3.5 bg-slate-50/70 rounded-xl text-xs space-y-2.5 border border-slate-200/70">
-                    {assigned ? (
-                      <div className="flex items-center gap-2 text-emerald-800">
-                        <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span className="text-xs font-semibold">
-                          Assigned to Telecom Support Team ({t.category} Desk)
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-2 text-purple-800 bg-purple-50 px-3 py-2 rounded-lg border border-purple-200">
-                        <UserCheck className="w-4 h-4 shrink-0" />
-                        <span className="text-[11px] font-medium">
-                          All matching specialists are currently occupied. Your ticket is in the priority waiting queue.
-                        </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {assigned ? (
+                        <div className="flex items-center gap-2 text-emerald-800">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span className="text-xs font-semibold">
+                            Assigned to Telecom Support Team ({t.category} Desk)
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2 text-purple-800">
+                          <UserCheck className="w-4 h-4 shrink-0" />
+                          <span className="text-[11px] font-medium">
+                            All matching specialists are currently occupied. Ticket is in the priority waiting queue.
+                          </span>
+                        </div>
+                      )}
+
+                      {isActiveTicket && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (showEscalateForm) {
+                              setEscalatingTicketId(null);
+                              setFollowupNote('');
+                            } else {
+                              setEscalatingTicketId(t.ticket_id);
+                              setFollowupNote('');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          <span>
+                            {showEscalateForm
+                              ? 'Cancel'
+                              : isEscalated
+                              ? 'Send Follow-Up'
+                              : t.status === 'Waiting'
+                              ? 'Escalate & Retry Assign'
+                              : 'Taking Too Long? Escalate'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Inline Escalation / Follow-up Form */}
+                    {showEscalateForm && isActiveTicket && (
+                      <form
+                        onSubmit={(e) => handleEscalateSubmit(e, t.ticket_id)}
+                        className="p-3 bg-white rounded-xl border border-rose-200 space-y-2.5"
+                      >
+                        <p className="text-[11px] font-semibold text-rose-900">
+                          {isEscalated
+                            ? 'Send an additional follow-up message to our support team:'
+                            : t.status === 'Waiting'
+                            ? 'Escalate to High Priority & re-check specialist availability:'
+                            : 'Escalate this ticket to High Priority and notify our support team:'}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {QUICK_FOLLOWUPS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setFollowupNote(preset)}
+                              className="text-[10px] px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            required
+                            minLength={3}
+                            value={followupNote}
+                            onChange={(e) => setFollowupNote(e.target.value)}
+                            placeholder="Describe why this needs urgent attention..."
+                            className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-rose-500 focus:outline-hidden"
+                          />
+                          <button
+                            type="submit"
+                            disabled={isSubmittingEscalate}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>
+                              {isSubmittingEscalate
+                                ? 'Sending...'
+                                : isEscalated
+                                ? 'Send Follow-Up'
+                                : 'Escalate Now'}
+                            </span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {cardFeedback?.ticketId === t.ticket_id && (
+                      <div
+                        className={`p-2.5 rounded-lg text-[11px] font-medium border ${
+                          cardFeedback.type === 'success'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-rose-50 text-rose-800 border-rose-200'
+                        }`}
+                      >
+                        {cardFeedback.text}
                       </div>
                     )}
 
+                    {/* Customer Follow-up History */}
+                    {t.customer_followup && (
+                      <div className="pt-2 border-t border-slate-200">
+                        <span className="text-rose-700 block font-semibold text-[11px] uppercase mb-1">
+                          Your Follow-Up / Escalation Notes
+                        </span>
+                        <p className="text-slate-700 bg-rose-50/60 p-2.5 rounded-lg border border-rose-200 whitespace-pre-line text-[11px]">
+                          {t.customer_followup}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Resolution Notes */}
                     {t.resolution_notes ? (
                       <div className="pt-2.5 border-t border-slate-200">
                         <span className="text-slate-500 block font-semibold text-[11px] uppercase mb-1">
@@ -386,6 +585,7 @@ export const TicketTracker: React.FC<TicketTrackerProps> = ({
                   <div className="flex flex-wrap justify-between items-center gap-2 text-[11px] text-slate-400 mt-3 pt-2.5 border-t border-slate-100">
                     <span>Created: {t.created_time}</span>
                     {t.assigned_time && <span>Assigned: {t.assigned_time}</span>}
+                    {t.escalated_time && <span className="text-rose-600 font-medium">Escalated: {t.escalated_time}</span>}
                     {t.resolved_time && <span className="text-emerald-600 font-medium">Resolved: {t.resolved_time}</span>}
                     <span>Updated: {t.last_updated}</span>
                   </div>

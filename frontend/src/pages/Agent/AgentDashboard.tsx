@@ -1,16 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../api/client';
-import { SupportTicket, SupportAgent } from '../../types';
+import { NotificationLog, SupportTicket, SupportAgent } from '../../types';
 import {
-  Headphones, CheckCircle2, Clock, AlertTriangle, MessageSquare,
-  Shield, User, RefreshCw, Send, Radio
+  Bell, CheckCircle2, MessageSquare,
+  RefreshCw, Send, AlertTriangle
 } from 'lucide-react';
 
 export const AgentDashboard: React.FC = () => {
   const { user } = useAuth();
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [agentProfile, setAgentProfile] = useState<SupportAgent | null>(null);
+  const [escalationAlerts, setEscalationAlerts] = useState<NotificationLog[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
   const [newStatus, setNewStatus] = useState<'Open' | 'In Progress' | 'Resolved' | 'Closed'>('In Progress');
   const [resolutionNotes, setResolutionNotes] = useState('');
@@ -20,14 +21,18 @@ export const AgentDashboard: React.FC = () => {
   const loadAgentData = async () => {
     if (!user) return;
     try {
-      const [ticketsList, agentsList] = await Promise.all([
+      const [ticketsList, agentsList, notifs] = await Promise.all([
         api.getAgentTickets(user.customer_id),
         api.listAgents(),
+        api.getCustomerNotifications(user.customer_id).catch(() => []),
       ]);
 
       setTickets(ticketsList);
       const current = agentsList.find((a) => a.agent_id === user.customer_id || a.email === user.email);
       if (current) setAgentProfile(current);
+      setEscalationAlerts(
+        notifs.filter((n) => n.alert_type === 'Escalation Alert' && n.is_read === 0)
+      );
     } catch (err: any) {
       console.error('Failed to load agent portal data:', err);
     }
@@ -35,7 +40,30 @@ export const AgentDashboard: React.FC = () => {
 
   useEffect(() => {
     loadAgentData();
+    const interval = setInterval(loadAgentData, 10000);
+    return () => clearInterval(interval);
   }, [user]);
+
+  const handleDismissEscalationAlerts = async () => {
+    if (!user) return;
+    try {
+      await api.markNotificationsRead(user.customer_id);
+      setEscalationAlerts([]);
+    } catch (err: any) {
+      console.error('Failed to mark alerts read:', err);
+    }
+  };
+
+  const handleSelectTicketFromAlert = (alertMsg: string) => {
+    const match = alertMsg.match(/TKT-[A-Z0-9]+/i);
+    if (!match) return;
+    const found = tickets.find((t) => t.ticket_id.toUpperCase() === match[0].toUpperCase());
+    if (found) {
+      setSelectedTicket(found);
+      setNewStatus(found.status as any);
+      setResolutionNotes(found.resolution_notes || '');
+    }
+  };
 
   const handleUpdateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,6 +151,50 @@ export const AgentDashboard: React.FC = () => {
         </div>
       </div>
 
+      {escalationAlerts.length > 0 && (
+        <div className="mb-6 rounded-2xl border border-rose-200 bg-rose-50 p-4 shadow-xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-rose-900 font-bold text-xs">
+              <Bell className="w-4 h-4 text-rose-600 animate-bounce" />
+              <span>
+                {escalationAlerts.length} New Customer Escalation Notification
+                {escalationAlerts.length > 1 ? 's' : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissEscalationAlerts}
+              className="text-[11px] font-semibold text-rose-700 hover:underline"
+            >
+              Mark all as read
+            </button>
+          </div>
+          <div className="space-y-2">
+            {escalationAlerts.map((n) => (
+              <div
+                key={n.notification_id}
+                className="flex flex-wrap items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-xl border border-rose-200 text-xs"
+              >
+                <div className="flex items-start gap-2 text-slate-800">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-medium">{n.message_text}</p>
+                    <p className="text-[10px] text-slate-400 mt-0.5">{n.sent_time}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTicketFromAlert(n.message_text)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold hover:bg-rose-700 shrink-0"
+                >
+                  Open Ticket
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {message && (
         <div
           className={`p-4 rounded-2xl mb-6 text-xs flex items-center justify-between shadow-xs ${
@@ -196,6 +268,11 @@ export const AgentDashboard: React.FC = () => {
                           >
                             {t.priority}
                           </span>
+                          {Boolean(t.is_escalated) && (
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-rose-600 text-white">
+                              Escalated
+                            </span>
+                          )}
                         </div>
 
                         <span
@@ -249,6 +326,16 @@ export const AgentDashboard: React.FC = () => {
                     <span className="text-slate-500">Category:</span>
                     <span className="font-medium text-slate-800">{selectedTicket.category}</span>
                   </div>
+                  {selectedTicket.customer_followup && (
+                    <div className="pt-2 mt-2 border-t border-slate-200">
+                      <span className="text-[11px] font-bold text-rose-700 block uppercase mb-1">
+                        Customer Escalation / Follow-Up
+                      </span>
+                      <p className="text-[11px] text-rose-900 bg-rose-50 p-2 rounded-lg border border-rose-200 whitespace-pre-line">
+                        {selectedTicket.customer_followup}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div>

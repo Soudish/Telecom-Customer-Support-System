@@ -237,6 +237,21 @@ export const api = {
       { method: 'PUT', body: JSON.stringify(payload) }
     ),
 
+  escalateTicket: (ticketId: string, payload: { customer_id: string; followup_note: string }) =>
+    request<{
+      message: string;
+      ticket_id: string;
+      priority: string;
+      is_escalated: boolean;
+      status: string;
+      is_assigned: boolean;
+      customer_followup: string;
+      escalated_time: string;
+    }>(`/tickets/${ticketId}/escalate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   getCustomerTickets: (customerId: string, ticketId?: string) =>
     request<SupportTicket[]>(`/tickets/customer/${customerId}${ticketId ? `?ticket_id=${ticketId}` : ''}`),
 

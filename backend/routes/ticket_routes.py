@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from database import get_db
-from models import TicketCreateRequest, TicketUpdateRequest
+from models import TicketCreateRequest, TicketUpdateRequest, TicketEscalateRequest
 from auth import get_current_user_from_token
 from notifications import dispatch_notification
 
@@ -228,6 +228,92 @@ def update_ticket_status(req: TicketUpdateRequest, current_user: dict = Depends(
         "agent_availability": agent_availability
     }
 
+@router.post("/{ticket_id}/escalate")
+def escalate_ticket(ticket_id: str, req: TicketEscalateRequest, current_user: dict = Depends(get_current_user_from_token)):
+    note = req.followup_note.strip()
+    if len(note) < 3:
+        raise HTTPException(status_code=400, detail="Please enter a brief follow-up reason (at least 3 characters).")
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM support_ticket WHERE ticket_id = ?", (ticket_id,))
+        ticket = cursor.fetchone()
+        if not ticket:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+
+        if ticket["customer_id"] != req.customer_id or (
+            current_user["role"] != "Administrator" and current_user["customer_id"] != ticket["customer_id"]
+        ):
+            raise HTTPException(status_code=403, detail="Access denied for this ticket")
+
+        if ticket["status"] in ("Resolved", "Closed"):
+            raise HTTPException(status_code=400, detail="Resolved or closed tickets cannot be escalated.")
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        was_already_escalated = bool(ticket["is_escalated"])
+        existing_followup = (ticket["customer_followup"] or "").strip()
+        combined_followup = f"{existing_followup}\n[{now_str}] {note}".strip() if existing_followup else f"[{now_str}] {note}"
+
+        cursor.execute("""
+        UPDATE support_ticket
+        SET priority = 'High',
+            is_escalated = 1,
+            customer_followup = ?,
+            escalated_time = COALESCE(escalated_time, ?),
+            last_updated = ?
+        WHERE ticket_id = ?
+        """, (combined_followup, now_str, now_str, ticket_id))
+
+        needs_reassign = ticket["status"] == "Waiting" and not ticket["agent_id"]
+
+    reassigned = False
+    new_status = ticket["status"]
+    assigned_agent_id = ticket["agent_id"]
+    if needs_reassign:
+        assignment = assign_ticket_to_best_agent(ticket_id, ticket["category"])
+        reassigned = assignment["assigned"]
+        new_status = assignment["status"]
+        assigned_agent_id = assignment["agent_id"]
+
+    dispatch_notification(
+        customer_id=ticket["customer_id"],
+        alert_type="Ticket Escalation",
+        message_text=(
+            f"Ticket {ticket_id} has been escalated to High priority and assigned to our support team."
+            if reassigned
+            else f"Ticket {ticket_id} has been escalated to High priority. Our support team has received your follow-up."
+        ),
+    )
+
+    if assigned_agent_id:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT customer_id FROM customer_master WHERE customer_id = ?", (assigned_agent_id,))
+            has_agent_user = cursor.fetchone()
+        if has_agent_user:
+            dispatch_notification(
+                customer_id=assigned_agent_id,
+                alert_type="Escalation Alert",
+                message_text=f"URGENT: Customer escalated ticket {ticket_id} ({ticket['subject']}). Follow-up: {note}",
+            )
+
+    return {
+        "message": (
+            "Ticket escalated to High priority and assigned to an available specialist!"
+            if reassigned
+            else "Follow-up sent to our support team."
+            if was_already_escalated
+            else "Ticket escalated to High priority. Follow-up sent to our support team."
+        ),
+        "ticket_id": ticket_id,
+        "priority": "High",
+        "is_escalated": True,
+        "status": new_status,
+        "is_assigned": bool(ticket["agent_id"] or reassigned),
+        "customer_followup": combined_followup,
+        "escalated_time": ticket["escalated_time"] or now_str,
+    }
+
 @router.get("/customer/{customer_id}")
 def get_customer_tickets(customer_id: str, ticket_id: Optional[str] = None, current_user: dict = Depends(get_current_user_from_token)):
     with get_db() as conn:
@@ -236,6 +322,9 @@ def get_customer_tickets(customer_id: str, ticket_id: Optional[str] = None, curr
         SELECT t.ticket_id, t.customer_id, t.category, t.subject, t.description,
                t.priority, t.status, t.resolution_notes, t.created_time,
                t.assigned_time, t.resolved_time, t.last_updated,
+               COALESCE(t.is_escalated, 0) as is_escalated,
+               COALESCE(t.customer_followup, '') as customer_followup,
+               t.escalated_time,
                CASE WHEN t.agent_id IS NOT NULL THEN 1 ELSE 0 END as is_assigned
         FROM support_ticket t
         """
@@ -259,6 +348,7 @@ def get_agent_tickets(agent_id: str, current_user: dict = Depends(get_current_us
         JOIN customer_master c ON t.customer_id = c.customer_id
         WHERE t.agent_id = ?
         ORDER BY 
+            COALESCE(t.is_escalated, 0) DESC,
             CASE t.priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END,
             t.created_time DESC
         """, (agent_id,))
