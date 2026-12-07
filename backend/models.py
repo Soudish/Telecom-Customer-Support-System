@@ -8,8 +8,12 @@ class UserRegisterRequest(BaseModel):
     email: str = Field(..., min_length=5)
     password: str = Field(..., min_length=6)
     confirm_password: str
+    role: Literal["Customer", "Support Agent", "Administrator"] = "Customer"
     address: Optional[str] = "123 Telecom Street, Metro City"
     notification_preference: Optional[Literal["Both", "Email", "SMS"]] = "Both"
+    department: Optional[str] = "General Helpdesk"
+    skill_area: Optional[Literal["Billing", "Network", "Plan", "Device", "Other"]] = "Other"
+    shift: Optional[Literal["Morning", "Evening", "Night"]] = "Morning"
 
 class UserLoginRequest(BaseModel):
     user_id: str = Field(..., description="Mobile number or email")
@@ -84,6 +88,25 @@ class PaymentRequest(BaseModel):
     card_expiry: Optional[str] = None
     card_cvv: Optional[str] = None
     bank_name: Optional[str] = None
+    simulate_failure: Optional[bool] = False
+
+class RazorpayCreateOrderRequest(BaseModel):
+    payment_type: Literal["bill", "plan"]
+    customer_id: str
+    bill_id: Optional[str] = None
+    plan_id: Optional[str] = None
+    forfeit_existing_plan: Optional[bool] = True
+
+class RazorpayVerifyRequest(BaseModel):
+    payment_type: Literal["bill", "plan"]
+    customer_id: str
+    bill_id: Optional[str] = None
+    plan_id: Optional[str] = None
+    forfeit_existing_plan: Optional[bool] = True
+    payment_mode: Literal["UPI", "Card", "Net Banking", "Razorpay"] = "Razorpay"
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: Optional[str] = None
     simulate_failure: Optional[bool] = False
 
 # --- Support Ticket Models ---

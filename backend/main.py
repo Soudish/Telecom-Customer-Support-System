@@ -14,10 +14,11 @@ from routes.agent_routes import router as agent_router
 from routes.notification_routes import router as notification_router
 from routes.faq_routes import router as faq_router
 from routes.ai_routes import router as ai_router
+from routes.razorpay_routes import router as razorpay_router
 
 app = FastAPI(
     title="Telecom Customer Support System API",
-    description="Backend API implementing DFD Levels 0, 1, 2, and Data Dictionary D1-D8 specifications (Submitted by Soudish Laha, Roll 13000124127)",
+    description="Backend API for the Telecom Customer Support System, providing endpoints for authentication, plan management, billing, ticketing, usage tracking, agent management, notifications, FAQs, and AI-powered support.",
     version="1.0.0"
 )
 
@@ -46,13 +47,14 @@ app.include_router(agent_router)
 app.include_router(notification_router)
 app.include_router(faq_router)
 app.include_router(ai_router)
+app.include_router(razorpay_router)
 
 @app.get("/api/health")
 def health():
     return {
         "status": "healthy",
         "system": "Telecom Customer Support System",
-        "author": "Soudish Laha (13000124127)"
+        "author": "Soudish Laha"
     }
 
 @app.get("/api/admin/stats")

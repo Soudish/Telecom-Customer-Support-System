@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ServicePlan } from '../types';
 import { api } from '../api/client';
+import { executeRazorpayPayment } from '../utils/razorpay';
 import { 
   X, CreditCard, QrCode, Building, CheckCircle, AlertTriangle, 
-  ShieldCheck, Download, Loader2, Wifi, Phone, MessageSquare, Clock, ArrowRight
+  ShieldCheck, Download, Loader2, Wifi, Phone, Clock, ArrowRight
 } from 'lucide-react';
 
 interface PlanStatusInfo {
@@ -36,8 +37,6 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
   planStatus,
   customerId,
 }) => {
-  if (!isOpen) return null;
-
   const isMidCycle = Boolean(planStatus?.is_mid_cycle && planStatus.active_plan && planStatus.days_remaining > 0);
   
   // Steps: 'warning' -> 'payment' -> 'receipt'
@@ -46,7 +45,7 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
   );
 
   const [paymentMode, setPaymentMode] = useState<'UPI' | 'Card' | 'Net Banking'>('UPI');
-  const [upiId, setUpiId] = useState('user@okhdfcbank');
+  const [upiId, setUpiId] = useState('success@razorpay');
   const [cardNumber, setCardNumber] = useState('4532 8921 7843 9012');
   const [cardExpiry, setCardExpiry] = useState('08/29');
   const [cardCvv, setCardCvv] = useState('482');
@@ -55,6 +54,18 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [receiptData, setReceiptData] = useState<any | null>(null);
+  const [rzpMode, setRzpMode] = useState<'razorpay' | 'sandbox'>('sandbox');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    api.getRazorpayConfig()
+      .then((cfg) => {
+        setRzpMode(cfg.mode);
+      })
+      .catch(() => null);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
 
   const basePrice = targetPlan.monthly_charge;
   const gstAmount = Math.round(basePrice * 0.18 * 100) / 100;
@@ -66,25 +77,21 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
     setErrorMsg(null);
 
     try {
-      const res = await api.checkoutPlan({
-        customer_id: customerId,
-        plan_id: targetPlan.plan_id,
-        payment_mode: paymentMode,
-        amount: totalAmount,
-        upi_id: paymentMode === 'UPI' ? upiId : undefined,
-        card_number: paymentMode === 'Card' ? cardNumber : undefined,
-        card_expiry: paymentMode === 'Card' ? cardExpiry : undefined,
-        card_cvv: paymentMode === 'Card' ? cardCvv : undefined,
-        bank_name: paymentMode === 'Net Banking' ? selectedBank : undefined,
-        simulate_failure: simulateFailure,
-        forfeit_existing_plan: true,
+      const res = await executeRazorpayPayment({
+        paymentType: 'plan',
+        customerId,
+        planId: targetPlan.plan_id,
+        forfeitExistingPlan: true,
+        paymentMode,
+        simulateFailure,
+        upiId,
       });
 
       setReceiptData(res);
       setStep('receipt');
       onSuccess();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Payment failed. Please try again.');
+      setErrorMsg(err.message || 'Razorpay payment failed. Please try again.');
     } finally {
       setIsProcessing(false);
     }
@@ -103,7 +110,7 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
           <div>
             <h3 className="font-bold text-slate-900 text-base">
               {step === 'warning' && 'Mid-Cycle Plan Change Protection'}
-              {step === 'payment' && 'Plan Payment Gateway'}
+              {step === 'payment' && 'Razorpay Plan Checkout'}
               {step === 'receipt' && 'Subscription Receipt'}
             </h3>
             <p className="text-xs text-slate-500">
@@ -234,6 +241,15 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
               </div>
             )}
 
+            {rzpMode === 'razorpay' ? (
+              <div className="text-xs text-slate-600 bg-indigo-50/70 p-3.5 rounded-xl border border-indigo-200 flex items-center gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>
+                  Powered by <strong>Razorpay Test Gateway</strong>. Clicking Pay below opens Razorpay Checkout (UPI, Cards, Net Banking).
+                </span>
+              </div>
+            ) : (
+              <>
             {/* Payment Method Selector */}
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-2">
@@ -382,6 +398,8 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
                 </label>
               </div>
             </div>
+              </>
+            )}
 
             {/* Actions */}
             <div className="flex items-center gap-3 pt-2">
@@ -405,7 +423,7 @@ export const PlanCheckoutModal: React.FC<PlanCheckoutModalProps> = ({
                 ) : (
                   <>
                     <ShieldCheck className="w-4 h-4" />
-                    <span>Pay ₹{totalAmount.toFixed(2)} & Activate Plan</span>
+                    <span>Pay ₹{totalAmount.toFixed(2)} via Razorpay</span>
                   </>
                 )}
               </button>

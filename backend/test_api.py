@@ -69,6 +69,61 @@ def test_full_system_flow():
     assert res_dup.status_code == 400, "Expected 400 for duplicate registration"
     print("PASS: Duplicate registration correctly prevented.")
 
+    # Test Role-Based Registration (Support Agent & Administrator)
+    pid_suffix = str(os.getpid())[-5:].zfill(5)
+    reg_agent_email = f"newagent_{os.getpid()}@example.com"
+    reg_agent_phone = f"93000{pid_suffix}"
+    res_reg_agent = client.post("/api/auth/register", json={
+        "name": "Meera Nair",
+        "phone_no": reg_agent_phone,
+        "email": reg_agent_email,
+        "password": "agentPass123",
+        "confirm_password": "agentPass123",
+        "role": "Support Agent",
+        "skill_area": "Billing",
+        "shift": "Evening",
+        "department": "Billing Support"
+    })
+    assert res_reg_agent.status_code == 200, f"Agent registration failed: {res_reg_agent.text}"
+    assert res_reg_agent.json()["role"] == "Support Agent"
+    reg_agent_id = res_reg_agent.json()["customer_id"]
+    assert reg_agent_id.startswith("AGT-")
+    res_agent_profile = client.get(f"/api/agents/{reg_agent_id}")
+    assert res_agent_profile.status_code == 200, "Support Agent missing from agent_master"
+    res_agent_login = client.post("/api/auth/login", json={"user_id": reg_agent_email, "password": "agentPass123"})
+    assert res_agent_login.status_code == 200
+    assert res_agent_login.json()["user"]["role"] == "Support Agent"
+    print(f"PASS: Support Agent registration and agent profile verified ({reg_agent_id}).")
+
+    reg_admin_email = f"newadmin_{os.getpid()}@example.com"
+    reg_admin_phone = f"94000{pid_suffix}"
+    res_reg_admin = client.post("/api/auth/register", json={
+        "name": "Sanjay Rao",
+        "phone_no": reg_admin_phone,
+        "email": reg_admin_email,
+        "password": "adminPass123",
+        "confirm_password": "adminPass123",
+        "role": "Administrator"
+    })
+    assert res_reg_admin.status_code == 200, f"Admin registration failed: {res_reg_admin.text}"
+    assert res_reg_admin.json()["role"] == "Administrator"
+    assert res_reg_admin.json()["customer_id"].startswith("ADMIN-")
+    res_admin_login = client.post("/api/auth/login", json={"user_id": reg_admin_email, "password": "adminPass123"})
+    assert res_admin_login.status_code == 200
+    assert res_admin_login.json()["user"]["role"] == "Administrator"
+    print(f"PASS: Administrator registration verified ({res_reg_admin.json()['customer_id']}).")
+
+    res_bad_role = client.post("/api/auth/register", json={
+        "name": "Invalid Role",
+        "phone_no": f"95000{pid_suffix}",
+        "email": f"badrole_{os.getpid()}@example.com",
+        "password": "passWord123",
+        "confirm_password": "passWord123",
+        "role": "Superuser"
+    })
+    assert res_bad_role.status_code == 422, "Expected 422 for invalid role"
+    print("PASS: Invalid role rejected during registration.")
+
     # 5. Test 5 Failed Login Lockout (Section 1.2.1)
     lock_email = f"lockuser_{os.getpid()}@example.com"
     lock_phone = f"92000{str(os.getpid()).zfill(5)}"[:10]
@@ -194,6 +249,37 @@ def test_full_system_flow():
     assert res_pay.json()["bill_status"] == "Paid"
     print("PASS: Bill payment completed successfully via UPI gateway.")
 
+    # 11b. Test Razorpay Test Gateway Order & Verification Flow
+    res_bill2 = client.post("/api/billing/generate", json={
+        "customer_id": new_cust_id,
+        "billing_month": "2026-12",
+        "excess_data_mb": 0,
+        "excess_minutes": 0,
+        "excess_sms": 0
+    }, headers=new_user_headers)
+    assert res_bill2.status_code == 200
+    bill2_id = res_bill2.json()["bill_id"]
+
+    res_rzp_order = client.post("/api/payments/razorpay/create-order", json={
+        "payment_type": "bill",
+        "customer_id": new_cust_id,
+        "bill_id": bill2_id
+    }, headers=new_user_headers)
+    assert res_rzp_order.status_code == 200
+    order_id = res_rzp_order.json()["order_id"]
+
+    res_rzp_verify = client.post("/api/payments/razorpay/verify", json={
+        "payment_type": "bill",
+        "customer_id": new_cust_id,
+        "bill_id": bill2_id,
+        "payment_mode": "UPI",
+        "razorpay_order_id": order_id,
+        "razorpay_payment_id": f"pay_test_{os.getpid()}"
+    }, headers=new_user_headers)
+    assert res_rzp_verify.status_code == 200
+    assert res_rzp_verify.json()["bill_status"] == "Paid"
+    print("PASS: Razorpay test order creation and payment verification succeeded.")
+
     # 12. Test Support Ticket Intelligent Auto-Assignment (Section 4.1 & 4.2)
     res_tkt = client.post("/api/tickets", json={
         "customer_id": new_cust_id,
@@ -208,7 +294,32 @@ def test_full_system_flow():
     ticket_id = tkt_data["ticket_id"]
     print(f"PASS: Ticket {ticket_id} created and auto-assigned to Network specialist ({tkt_data['assigned_agent']}).")
 
-    # 13. Test Support Agent Ticket Status Update (Section 4.3)
+    # 13. Test Support Agent Ticket Status Update & 3-Ticket Threshold (Section 4.3)
+    res_in_prog = client.put("/api/tickets/status", json={
+        "ticket_id": ticket_id,
+        "agent_id": "AGT-202", # Network agent
+        "new_status": "In Progress",
+        "resolution_notes": "Investigating regional node router telemetry."
+    }, headers=admin_headers)
+    assert res_in_prog.status_code == 200
+    assert res_in_prog.json()["agent_availability"] == "Available"
+    assert client.get("/api/agents/AGT-202").json()["availability_status"] == "Available"
+
+    # Assign 2 more Network tickets so AGT-202 reaches threshold of 3 -> automatically Busy
+    extra_tickets = []
+    for idx in range(2):
+        res_extra = client.post("/api/tickets", json={
+            "customer_id": new_cust_id,
+            "category": "Network",
+            "subject": f"5G Packet loss #{idx + 1}",
+            "description": "Testing agent 3-ticket Busy threshold."
+        }, headers=new_user_headers)
+        assert res_extra.status_code == 200
+        extra_tickets.append(res_extra.json()["ticket_id"])
+    assert client.get("/api/agents/AGT-202").json()["availability_status"] == "Busy"
+    print("PASS: Agent automatically marked Busy upon reaching 3 open tickets.")
+
+    # Resolving one ticket drops open_ticket_count below 3 -> restores Available
     res_update_tkt = client.put("/api/tickets/status", json={
         "ticket_id": ticket_id,
         "agent_id": "AGT-202", # Network agent
@@ -216,7 +327,9 @@ def test_full_system_flow():
         "resolution_notes": "Recalibrated regional node router and restored 5G beamforming parameters."
     }, headers=admin_headers)
     assert res_update_tkt.status_code == 200
-    print("PASS: Agent ticket status update and resolution notes saved.")
+    assert res_update_tkt.json()["agent_availability"] == "Available"
+    assert client.get("/api/agents/AGT-202").json()["availability_status"] == "Available"
+    print("PASS: Agent ticket status update saved and threshold availability restored.")
 
     # 14. Test Agent Protection: Cannot deactivate agent with open tickets (Section 6.2)
     # AGT-201 has 1 open ticket from seed data

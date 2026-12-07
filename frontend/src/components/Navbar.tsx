@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useAuth } from '../context/AuthContext';
 import { UserRole } from '../types';
-import { Radio, Bell, LogOut, User as UserIcon, Shield, Headphones, UserCheck, RefreshCw } from 'lucide-react';
+import { Radio, Bell, LogOut, Shield, Headphones, UserCheck, RefreshCw } from 'lucide-react';
 
 interface NavbarProps {
   onToggleNotifications: () => void;
@@ -9,17 +9,7 @@ interface NavbarProps {
 }
 
 export const Navbar: React.FC<NavbarProps> = ({ onToggleNotifications, unreadCount }) => {
-  const { user, logout, switchDemoRole, refreshUser } = useAuth();
-  const [isSwitching, setIsSwitching] = useState(false);
-
-  const handleRoleSwitch = async (role: UserRole) => {
-    setIsSwitching(true);
-    try {
-      await switchDemoRole(role);
-    } finally {
-      setIsSwitching(false);
-    }
-  };
+  const { user, logout, refreshUser } = useAuth();
 
   const getRoleBadge = (role?: UserRole) => {
     switch (role) {
@@ -61,46 +51,6 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleNotifications, unreadCou
               </div>
               
             </div>
-          </div>
-
-          {/* Quick Demo Role Switcher */}
-          <div className="hidden md:flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200">
-            <span className="text-xs font-medium text-slate-500 px-2 flex items-center gap-1">
-              Demo Switch:
-            </span>
-            <button
-              onClick={() => handleRoleSwitch('Customer')}
-              disabled={isSwitching || user?.role === 'Customer'}
-              className={`px-2.5 py-1 rounded text-xs font-medium transition-all ${
-                user?.role === 'Customer'
-                  ? 'bg-white text-blue-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Customer
-            </button>
-            <button
-              onClick={() => handleRoleSwitch('Support Agent')}
-              disabled={isSwitching || user?.role === 'Support Agent'}
-              className={`px-2.5 py-1 rounded text-xs font-medium transition-all ${
-                user?.role === 'Support Agent'
-                  ? 'bg-white text-emerald-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Agent
-            </button>
-            <button
-              onClick={() => handleRoleSwitch('Administrator')}
-              disabled={isSwitching || user?.role === 'Administrator'}
-              className={`px-2.5 py-1 rounded text-xs font-medium transition-all ${
-                user?.role === 'Administrator'
-                  ? 'bg-white text-purple-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Admin
-            </button>
           </div>
 
           {/* User profile & actions */}

@@ -163,6 +163,49 @@ def get_itemized_bill(bill_id: str, current_user: dict = Depends(get_current_use
             "payment_details": dict(payment) if payment else None
         }
 
+def compute_bill_payable(cursor, bill_id: str):
+    """Fetch an unpaid bill and calculate late fee and expected payable amount."""
+    cursor.execute("SELECT * FROM bill_master WHERE bill_id = ?", (bill_id,))
+    bill = cursor.fetchone()
+    if not bill:
+        raise HTTPException(status_code=404, detail="Invalid bill ID")
+    if bill["payment_status"] == "Paid":
+        raise HTTPException(status_code=400, detail="Bill already paid")
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    is_overdue = today > bill["due_date"]
+    late_fee = round(bill["total_amount"] * 0.05 + 50, 2) if is_overdue else 0.0
+    expected_amount = round(bill["total_amount"] + late_fee, 2)
+    return bill, late_fee, expected_amount
+
+def finalize_bill_payment(
+    cursor,
+    bill_id: str,
+    customer_id: str,
+    amount: float,
+    late_fee: float,
+    payment_mode: str,
+    transaction_id: Optional[str] = None,
+):
+    """Persist a successful bill payment and return receipt payload fields."""
+    payment_id = f"PAY-{uuid.uuid4().hex[:8].upper()}"
+    txn_id = transaction_id or f"TXN-{random.randint(10000000, 99999999)}"
+    payment_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    cursor.execute("""
+    UPDATE bill_master
+    SET payment_status = 'Paid', paid_date = ?, late_fee = ?, total_amount = ?
+    WHERE bill_id = ?
+    """, (payment_date, late_fee, amount, bill_id))
+
+    cursor.execute("""
+    INSERT INTO payment_master
+    (payment_id, bill_id, customer_id, amount, payment_mode, transaction_id, payment_status, payment_date)
+    VALUES (?, ?, ?, ?, ?, ?, 'Success', ?)
+    """, (payment_id, bill_id, customer_id, amount, payment_mode, txn_id, payment_date))
+
+    return payment_id, txn_id, payment_date
+
 @router.post("/pay")
 def pay_bill(req: PaymentRequest, current_user: dict = Depends(get_current_user_from_token)):
     if req.simulate_failure:
@@ -170,18 +213,7 @@ def pay_bill(req: PaymentRequest, current_user: dict = Depends(get_current_user_
     
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM bill_master WHERE bill_id = ?", (req.bill_id,))
-        bill = cursor.fetchone()
-        if not bill:
-            raise HTTPException(status_code=404, detail="Invalid bill ID")
-        
-        if bill["payment_status"] == "Paid":
-            raise HTTPException(status_code=400, detail="Bill already paid")
-        
-        today = datetime.now().strftime("%Y-%m-%d")
-        is_overdue = (today > bill["due_date"])
-        late_fee = round(bill["total_amount"] * 0.05 + 50, 2) if is_overdue else 0.0
-        expected_amount = round(bill["total_amount"] + late_fee, 2)
+        bill, late_fee, expected_amount = compute_bill_payable(cursor, req.bill_id)
         
         # Allow slight floating point tolerance (0.01)
         if abs(req.amount - expected_amount) > 0.5 and abs(req.amount - bill["total_amount"]) > 0.5:
@@ -190,23 +222,9 @@ def pay_bill(req: PaymentRequest, current_user: dict = Depends(get_current_user_
                 detail=f"Amount mismatch: Expected ₹{expected_amount:.2f} (including late fee if applicable), received ₹{req.amount:.2f}"
             )
         
-        payment_id = f"PAY-{uuid.uuid4().hex[:8].upper()}"
-        transaction_id = f"TXN-{random.randint(10000000, 99999999)}"
-        payment_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        
-        # Update Bill Master
-        cursor.execute("""
-        UPDATE bill_master
-        SET payment_status = 'Paid', paid_date = ?, late_fee = ?, total_amount = ?
-        WHERE bill_id = ?
-        """, (payment_date, late_fee, req.amount, req.bill_id))
-        
-        # Record into Payment Master (D5)
-        cursor.execute("""
-        INSERT INTO payment_master
-        (payment_id, bill_id, customer_id, amount, payment_mode, transaction_id, payment_status, payment_date)
-        VALUES (?, ?, ?, ?, ?, ?, 'Success', ?)
-        """, (payment_id, req.bill_id, req.customer_id, req.amount, req.payment_mode, transaction_id, payment_date))
+        payment_id, transaction_id, payment_date = finalize_bill_payment(
+            cursor, req.bill_id, req.customer_id, req.amount, late_fee, req.payment_mode
+        )
 
     # Send payment receipt notification
     dispatch_notification(

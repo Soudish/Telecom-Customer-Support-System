@@ -39,8 +39,18 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 
 export const api = {
   // --- Auth ---
-  register: (payload: any) =>
-    request<{ message: string; customer_id: string; verification_code: string; name: string }>(
+  register: (payload: {
+    name: string;
+    phone_no: string;
+    email: string;
+    password: string;
+    confirm_password: string;
+    role: string;
+    department?: string;
+    skill_area?: string;
+    shift?: string;
+  }) =>
+    request<{ message: string; customer_id: string; verification_code: string; name: string; email: string; role: string }>(
       '/auth/register',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
@@ -170,6 +180,50 @@ export const api = {
   getCustomerPayments: (customerId: string) =>
     request<PaymentReceipt[]>(`/billing/payments/customer/${customerId}`),
 
+  // --- Razorpay Test Payment Gateway ---
+  getRazorpayConfig: () =>
+    request<{ configured: boolean; mode: 'razorpay' | 'sandbox' }>(
+      '/payments/razorpay/config'
+    ),
+
+  createRazorpayOrder: (payload: {
+    payment_type: 'bill' | 'plan';
+    customer_id: string;
+    bill_id?: string;
+    plan_id?: string;
+    forfeit_existing_plan?: boolean;
+  }) =>
+    request<{
+      mode: 'razorpay' | 'sandbox';
+      key_id: string;
+      order_id: string;
+      amount: number;
+      amount_paise: number;
+      currency: string;
+      description: string;
+      customer: { name: string; email: string; contact: string };
+    }>('/payments/razorpay/create-order', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyRazorpayPayment: (payload: {
+    payment_type: 'bill' | 'plan';
+    customer_id: string;
+    bill_id?: string;
+    plan_id?: string;
+    forfeit_existing_plan?: boolean;
+    payment_mode: 'UPI' | 'Card' | 'Net Banking' | 'Razorpay';
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature?: string;
+    simulate_failure?: boolean;
+  }) =>
+    request<any>('/payments/razorpay/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   // --- Support Tickets ---
   raiseTicket: (payload: { customer_id: string; category: string; subject: string; description: string }) =>
     request<{ message: string; ticket_id: string; priority: string; status: string; assigned_agent?: string }>(
@@ -178,7 +232,7 @@ export const api = {
     ),
 
   updateTicketStatus: (payload: { ticket_id: string; agent_id: string; new_status: string; resolution_notes: string }) =>
-    request<{ message: string; ticket_id: string; status: string; resolution_notes: string }>(
+    request<{ message: string; ticket_id: string; status: string; resolution_notes: string; agent_availability?: string | null }>(
       '/tickets/status',
       { method: 'PUT', body: JSON.stringify(payload) }
     ),

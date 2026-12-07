@@ -32,23 +32,48 @@ def register(req: UserRegisterRequest):
         cursor.execute("SELECT customer_id FROM customer_master WHERE phone_no = ?", (req.phone_no,))
         if cursor.fetchone():
             raise HTTPException(status_code=400, detail="Mobile number already registered")
-        
-        customer_id = f"CUST-{random.randint(10000, 99999)}"
+
+        if req.role == "Support Agent":
+            cursor.execute("SELECT agent_id FROM agent_master WHERE email = ?", (req.email,))
+            if cursor.fetchone():
+                raise HTTPException(status_code=400, detail="Email already registered for another agent")
+
+        id_prefix = {
+            "Customer": "CUST",
+            "Support Agent": "AGT",
+            "Administrator": "ADMIN",
+        }[req.role]
+        customer_id = f"{id_prefix}-{uuid.uuid4().hex[:6].upper()}"
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         password_hash = hash_password(req.password)
         
         cursor.execute("""
         INSERT INTO customer_master 
         (customer_id, name, phone_no, email, address, password_hash, role, notification_preference, account_status, failed_login_count, last_updated)
-        VALUES (?, ?, ?, ?, ?, ?, 'Customer', ?, 'Active', 0, ?)
-        """, (customer_id, req.name, req.phone_no, req.email, req.address, password_hash, req.notification_preference, now_str))
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', 0, ?)
+        """, (customer_id, req.name, req.phone_no, req.email, req.address, password_hash, req.role, req.notification_preference, now_str))
 
-    # Send verification code / welcome notification (Output: Account created, verification code sent, customer ID generated)
+        if req.role == "Support Agent":
+            cursor.execute("""
+            INSERT INTO agent_master
+            (agent_id, name, department, skill_area, phone_no, email, shift, availability_status, open_ticket_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Available', 0)
+            """, (
+                customer_id,
+                req.name,
+                req.department or "General Helpdesk",
+                req.skill_area or "Other",
+                req.phone_no,
+                req.email,
+                req.shift or "Morning",
+            ))
+
+    # Send verification code / welcome notification (Output: Account created, verification code sent, ID generated)
     verification_code = str(random.randint(100000, 999999))
     dispatch_notification(
         customer_id=customer_id,
         alert_type="Registration",
-        message_text=f"Welcome to Telecom Services! Your Customer ID is {customer_id}. Verification Code: {verification_code}"
+        message_text=f"Welcome to Telecom Services! Your {req.role} ID is {customer_id}. Verification Code: {verification_code}"
     )
 
     return {
@@ -56,7 +81,8 @@ def register(req: UserRegisterRequest):
         "customer_id": customer_id,
         "verification_code": verification_code,
         "name": req.name,
-        "email": req.email
+        "email": req.email,
+        "role": req.role
     }
 
 @router.post("/login")

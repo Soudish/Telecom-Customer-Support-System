@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from database import get_db
 from models import AgentCreateRequest, AgentUpdateRequest
 from auth import get_current_user_from_token, hash_password
+from routes.ticket_routes import AGENT_TICKET_THRESHOLD
 
 router = APIRouter(prefix="/api/agents", tags=["Agent Management"])
 
@@ -118,6 +119,12 @@ def set_agent_availability(agent_id: str, status_val: str, current_user: dict = 
         if not agent:
             raise HTTPException(status_code=404, detail="Agent not found")
         
+        if status_val == "Available" and agent["open_ticket_count"] >= AGENT_TICKET_THRESHOLD:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot set Available: Agent has reached the workload threshold ({agent['open_ticket_count']}/{AGENT_TICKET_THRESHOLD} open tickets)."
+            )
+
         if status_val == "Offline" and agent["open_ticket_count"] > 0:
             raise HTTPException(
                 status_code=400,

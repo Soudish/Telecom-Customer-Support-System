@@ -51,7 +51,12 @@ export const AgentDashboard: React.FC = () => {
         resolution_notes: resolutionNotes,
       });
 
-      setMessage({ type: 'success', text: `Ticket ${res.ticket_id} status updated to '${res.status}'!` });
+      setMessage({
+        type: 'success',
+        text: `Ticket ${res.ticket_id} status updated to '${res.status}'!${
+          res.agent_availability ? ` Your status is now '${res.agent_availability}'.` : ''
+        }`,
+      });
       setSelectedTicket(null);
       setResolutionNotes('');
       loadAgentData();
@@ -95,7 +100,9 @@ export const AgentDashboard: React.FC = () => {
         <div className="flex flex-wrap items-center gap-4">
           <div className="bg-white/10 backdrop-blur-md px-4 py-2.5 rounded-2xl border border-white/15 text-center">
             <span className="text-[11px] text-emerald-200 block uppercase font-medium">Assigned Open Workload</span>
-            <span className="text-xl font-black text-white">{agentProfile?.open_ticket_count || 0} Tickets</span>
+            <span className="text-xl font-black text-white">
+              {agentProfile?.open_ticket_count || 0} / 3 Tickets
+            </span>
           </div>
 
           <div className="bg-white/10 backdrop-blur-md p-1.5 rounded-2xl border border-white/15 flex items-center gap-1 text-xs">

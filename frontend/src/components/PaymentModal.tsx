@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Bill, PaymentReceipt } from '../types';
 import { api } from '../api/client';
+import { executeRazorpayPayment } from '../utils/razorpay';
 import { X, CreditCard, QrCode, Building, CheckCircle, AlertTriangle, ShieldCheck, Download, Loader2 } from 'lucide-react';
 
 interface PaymentModalProps {
@@ -11,10 +12,8 @@ interface PaymentModalProps {
 }
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClose, onSuccess }) => {
-  if (!isOpen) return null;
-
   const [paymentMode, setPaymentMode] = useState<'UPI' | 'Card' | 'Net Banking'>('UPI');
-  const [upiId, setUpiId] = useState('rajesh@okhdfcbank');
+  const [upiId, setUpiId] = useState('success@razorpay');
   const [cardNumber, setCardNumber] = useState('4532 8921 7843 9012');
   const [cardExpiry, setCardExpiry] = useState('08/29');
   const [cardCvv, setCardCvv] = useState('482');
@@ -23,6 +22,18 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<PaymentReceipt | null>(null);
+  const [rzpMode, setRzpMode] = useState<'razorpay' | 'sandbox'>('sandbox');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    api.getRazorpayConfig()
+      .then((cfg) => {
+        setRzpMode(cfg.mode);
+      })
+      .catch(() => null);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
 
   const lateFee = bill.calculated_late_fee || 0;
   const payableAmount = bill.payable_amount || bill.total_amount;
@@ -33,17 +44,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
     setErrorMsg(null);
 
     try {
-      const res = await api.payBill({
-        customer_id: bill.customer_id,
-        bill_id: bill.bill_id,
-        amount: payableAmount,
-        payment_mode: paymentMode,
-        upi_id: paymentMode === 'UPI' ? upiId : undefined,
-        card_number: paymentMode === 'Card' ? cardNumber : undefined,
-        card_expiry: paymentMode === 'Card' ? cardExpiry : undefined,
-        card_cvv: paymentMode === 'Card' ? cardCvv : undefined,
-        bank_name: paymentMode === 'Net Banking' ? selectedBank : undefined,
-        simulate_failure: simulateFailure,
+      const res = await executeRazorpayPayment({
+        paymentType: 'bill',
+        customerId: bill.customer_id,
+        billId: bill.bill_id,
+        paymentMode,
+        simulateFailure,
+        upiId,
       });
 
       setReceipt({
@@ -60,7 +67,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
 
       onSuccess();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Payment gateway failed');
+      setErrorMsg(err.message || 'Razorpay payment failed');
     } finally {
       setIsProcessing(false);
     }
@@ -78,7 +85,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
         <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
           <div>
             <h3 className="font-bold text-slate-900 text-base">
-              {receipt ? 'Payment Receipt' : 'Telecom Payment Gateway'}
+              {receipt ? 'Payment Receipt' : 'Razorpay Test Payment Gateway'}
             </h3>
             <p className="text-xs text-slate-500">Bill ID: {bill.bill_id} • Billing Month: {bill.billing_month}</p>
           </div>
@@ -176,6 +183,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
               )}
             </div>
 
+            {rzpMode === 'razorpay' ? (
+              <div className="text-xs text-slate-600 bg-indigo-50/70 p-3.5 rounded-xl border border-indigo-200 mb-4 flex items-center gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>
+                  Powered by <strong>Razorpay Test Gateway</strong>. Clicking Pay below opens Razorpay Checkout (UPI, Cards, Net Banking).
+                </span>
+              </div>
+            ) : (
+              <>
             {/* Payment Mode Selector */}
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
               Select Payment Method
@@ -229,14 +245,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
                 />
                 <div className="flex gap-2 pt-1">
-                  {['@okhdfcbank', '@oksbi', '@paytm'].map((suf) => (
+                  {['success@razorpay', 'failure@razorpay', '@okhdfcbank'].map((val) => (
                     <button
-                      key={suf}
+                      key={val}
                       type="button"
-                      onClick={() => setUpiId(`customer${suf}`)}
+                      onClick={() => setUpiId(val.startsWith('@') ? `customer${val}` : val)}
                       className="text-[11px] bg-slate-100 hover:bg-slate-200 px-2 py-0.5 rounded text-slate-600"
                     >
-                      {suf}
+                      {val}
                     </button>
                   ))}
                 </div>
@@ -314,6 +330,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
                 Simulate Payment Gateway Failure (Bank decline test)
               </label>
             </div>
+              </>
+            )}
 
             {errorMsg && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2 mb-4">
@@ -333,7 +351,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ bill, isOpen, onClos
                 </>
               ) : (
                 <>
-                  <ShieldCheck className="w-4 h-4" /> Pay ₹{payableAmount.toFixed(2)} Securely
+                  <ShieldCheck className="w-4 h-4" /> Pay ₹{payableAmount.toFixed(2)} via Razorpay
                 </>
               )}
             </button>

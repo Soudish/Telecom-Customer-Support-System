@@ -9,6 +9,8 @@ from notifications import dispatch_notification
 
 router = APIRouter(prefix="/api/tickets", tags=["Support Ticket Management"])
 
+AGENT_TICKET_THRESHOLD = 3
+
 def determine_priority(category: str, subject: str, description: str) -> str:
     cat_lower = category.lower()
     text = (subject + " " + description).lower()
@@ -30,23 +32,23 @@ def assign_ticket_to_best_agent(ticket_id: str, category: str):
     with get_db() as conn:
         cursor = conn.cursor()
         
-        # Look for agent with matching skill_area, Available status, sorted by open_ticket_count ASC
+        # Look for agent with matching skill_area, Available status, below threshold, sorted by open_ticket_count ASC
         cursor.execute("""
         SELECT * FROM agent_master 
-        WHERE skill_area = ? AND availability_status = 'Available'
+        WHERE skill_area = ? AND availability_status = 'Available' AND open_ticket_count < ?
         ORDER BY open_ticket_count ASC, agent_id ASC
         LIMIT 1
-        """, (category,))
+        """, (category, AGENT_TICKET_THRESHOLD))
         agent = cursor.fetchone()
         
         # If no specific skill agent is available, check for general/Other skill agent as backup
         if not agent:
             cursor.execute("""
             SELECT * FROM agent_master 
-            WHERE skill_area = 'Other' AND availability_status = 'Available'
+            WHERE skill_area = 'Other' AND availability_status = 'Available' AND open_ticket_count < ?
             ORDER BY open_ticket_count ASC, agent_id ASC
             LIMIT 1
-            """)
+            """, (AGENT_TICKET_THRESHOLD,))
             agent = cursor.fetchone()
         
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -55,12 +57,13 @@ def assign_ticket_to_best_agent(ticket_id: str, category: str):
             agent_id = agent["agent_id"]
             agent_name = agent["name"]
             new_ticket_count = agent["open_ticket_count"] + 1
+            new_availability = "Busy" if new_ticket_count >= AGENT_TICKET_THRESHOLD else "Available"
             
             cursor.execute("""
             UPDATE agent_master 
-            SET open_ticket_count = ? 
+            SET open_ticket_count = ?, availability_status = ? 
             WHERE agent_id = ?
-            """, (new_ticket_count, agent_id))
+            """, (new_ticket_count, new_availability, agent_id))
             
             cursor.execute("""
             UPDATE support_ticket
@@ -101,7 +104,7 @@ def assign_ticket_to_best_agent(ticket_id: str, category: str):
         dispatch_notification(
             customer_id=cust_id_alert,
             alert_type="Ticket Update",
-            message_text=f"Your ticket '{ticket_id}' ({subj_alert}) has been assigned to support agent {result_data['agent_name']}."
+            message_text=f"Your ticket '{ticket_id}' ({subj_alert}) has been assigned to our support team."
         )
 
     return result_data
@@ -142,7 +145,8 @@ def raise_ticket(req: TicketCreateRequest, current_user: dict = Depends(get_curr
         "ticket_id": ticket_id,
         "priority": priority,
         "status": assignment["status"],
-        "assigned_agent": assignment["agent_name"]
+        "is_assigned": assignment["assigned"],
+        "assigned_agent": "Support Team" if assignment["assigned"] else None
     }
 
 @router.put("/status")
@@ -170,11 +174,19 @@ def update_ticket_status(req: TicketUpdateRequest, current_user: dict = Depends(
         # Check workload adjustment
         was_open = ticket["status"] in ["Open", "In Progress", "Waiting"]
         is_closing = req.new_status in ["Resolved", "Closed"]
+        was_resolved = ticket["status"] == "Resolved"
+        is_reopening = req.new_status in ["Open", "In Progress"]
         
         if was_open and is_closing and ticket["agent_id"]:
             cursor.execute("""
             UPDATE agent_master 
             SET open_ticket_count = MAX(0, open_ticket_count - 1)
+            WHERE agent_id = ?
+            """, (ticket["agent_id"],))
+        elif was_resolved and is_reopening and ticket["agent_id"]:
+            cursor.execute("""
+            UPDATE agent_master
+            SET open_ticket_count = open_ticket_count + 1
             WHERE agent_id = ?
             """, (ticket["agent_id"],))
         
@@ -183,6 +195,22 @@ def update_ticket_status(req: TicketUpdateRequest, current_user: dict = Depends(
         SET status = ?, resolution_notes = ?, resolved_time = ?, last_updated = ?
         WHERE ticket_id = ?
         """, (req.new_status, req.resolution_notes, resolved_time, now_str, req.ticket_id))
+
+        agent_availability = None
+        if ticket["agent_id"]:
+            cursor.execute("SELECT open_ticket_count, availability_status FROM agent_master WHERE agent_id = ?", (ticket["agent_id"],))
+            agt_row = cursor.fetchone()
+            if agt_row:
+                current_count = agt_row["open_ticket_count"]
+                current_avail = agt_row["availability_status"]
+                if current_count >= AGENT_TICKET_THRESHOLD and current_avail != "Offline":
+                    cursor.execute("UPDATE agent_master SET availability_status = 'Busy' WHERE agent_id = ?", (ticket["agent_id"],))
+                    agent_availability = "Busy"
+                elif current_count < AGENT_TICKET_THRESHOLD and current_avail == "Busy":
+                    cursor.execute("UPDATE agent_master SET availability_status = 'Available' WHERE agent_id = ?", (ticket["agent_id"],))
+                    agent_availability = "Available"
+                else:
+                    agent_availability = current_avail
 
     # Notify customer of status change
     dispatch_notification(
@@ -196,32 +224,29 @@ def update_ticket_status(req: TicketUpdateRequest, current_user: dict = Depends(
         "ticket_id": req.ticket_id,
         "status": req.new_status,
         "resolution_notes": req.resolution_notes,
-        "last_updated": now_str
+        "last_updated": now_str,
+        "agent_availability": agent_availability
     }
 
 @router.get("/customer/{customer_id}")
 def get_customer_tickets(customer_id: str, ticket_id: Optional[str] = None, current_user: dict = Depends(get_current_user_from_token)):
     with get_db() as conn:
         cursor = conn.cursor()
+        base_select = """
+        SELECT t.ticket_id, t.customer_id, t.category, t.subject, t.description,
+               t.priority, t.status, t.resolution_notes, t.created_time,
+               t.assigned_time, t.resolved_time, t.last_updated,
+               CASE WHEN t.agent_id IS NOT NULL THEN 1 ELSE 0 END as is_assigned
+        FROM support_ticket t
+        """
         if ticket_id:
-            cursor.execute("""
-            SELECT t.*, a.name as agent_name, a.department as agent_department, a.phone_no as agent_phone, a.email as agent_email
-            FROM support_ticket t
-            LEFT JOIN agent_master a ON t.agent_id = a.agent_id
-            WHERE t.customer_id = ? AND t.ticket_id = ?
-            """, (customer_id, ticket_id))
+            cursor.execute(base_select + "WHERE t.customer_id = ? AND t.ticket_id = ?", (customer_id, ticket_id))
             row = cursor.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Ticket not found")
             return [dict(row)]
         else:
-            cursor.execute("""
-            SELECT t.*, a.name as agent_name, a.department as agent_department
-            FROM support_ticket t
-            LEFT JOIN agent_master a ON t.agent_id = a.agent_id
-            WHERE t.customer_id = ?
-            ORDER BY t.created_time DESC
-            """, (customer_id,))
+            cursor.execute(base_select + "WHERE t.customer_id = ? ORDER BY t.created_time DESC", (customer_id,))
             return [dict(r) for r in cursor.fetchall()]
 
 @router.get("/agent/{agent_id}")

@@ -1,7 +1,7 @@
 @echo off
 echo ========================================================
 echo   Telecom Customer Support System
-echo   Submitted by: Soudish Laha (Roll 13000124127)
+echo   Submitted by: Soudish Laha 
 echo ========================================================
 echo.
 echo 1. Starting Backend Server on http://127.0.0.1:8000 ...

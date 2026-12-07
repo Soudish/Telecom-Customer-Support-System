@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
-import { User, UserRole } from '../types';
+import { User } from '../types';
 import { api } from '../api/client';
 
 interface AuthContextType {
@@ -9,7 +9,6 @@ interface AuthContextType {
   login: (user_id: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
-  switchDemoRole: (role: UserRole) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -90,18 +89,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return res.user;
   };
 
-  const switchDemoRole = async (role: UserRole) => {
-    if (role === 'Administrator') {
-      await login('admin@telecom.com', 'admin123');
-    } else if (role === 'Support Agent') {
-      await login('agent.billing@telecom.com', 'agent123');
-    } else {
-      await login('rajesh@example.com', 'customer123');
-    }
-  };
-
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, logout, refreshUser, switchDemoRole }}>
+    <AuthContext.Provider value={{ user, token, isLoading, login, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

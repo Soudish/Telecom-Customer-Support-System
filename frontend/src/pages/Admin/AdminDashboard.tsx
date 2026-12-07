@@ -209,7 +209,7 @@ export const AdminDashboard: React.FC = () => {
             Telecom Operations & Control Center
           </h1>
           <p className="text-sm text-purple-100 mt-1">
-            Logged in as Administrator • Soudish Laha (Roll 13000124127)
+            Logged in as Administrator • Soudish Laha 
           </p>
         </div>
 
@@ -471,10 +471,12 @@ export const AdminDashboard: React.FC = () => {
                         </span>
                       </td>
                       <td className="p-3 font-bold text-slate-900">
-                        {a.open_ticket_count > 0 ? (
-                          <span className="text-amber-600 font-bold">{a.open_ticket_count} active</span>
+                        {a.open_ticket_count >= 3 ? (
+                          <span className="text-rose-600 font-bold">{a.open_ticket_count} / 3 (Busy)</span>
+                        ) : a.open_ticket_count > 0 ? (
+                          <span className="text-amber-600 font-bold">{a.open_ticket_count} / 3 active</span>
                         ) : (
-                          '0'
+                          '0 / 3'
                         )}
                       </td>
                       <td className="p-3 text-slate-500">{a.email}</td>

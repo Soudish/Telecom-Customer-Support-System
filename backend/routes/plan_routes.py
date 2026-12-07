@@ -163,6 +163,94 @@ def get_customer_plan_status(customer_id: str, current_user: dict = Depends(get_
             "unpaid_bills_count": unpaid_count
         }
 
+def validate_plan_checkout(cursor, customer_id: str, plan_id: str, forfeit_existing_plan: bool):
+    """Validate customer eligibility, unpaid dues, target plan, and payable total."""
+    cursor.execute("SELECT account_status, active_plan_id, plan_subscribed_date FROM customer_master WHERE customer_id = ?", (customer_id,))
+    cust = cursor.fetchone()
+    if not cust:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    if cust["account_status"] != "Active":
+        raise HTTPException(status_code=400, detail="Account is not active")
+
+    cursor.execute("SELECT COUNT(*) as unpaid_count FROM bill_master WHERE customer_id = ? AND payment_status = 'Unpaid'", (customer_id,))
+    unpaid = cursor.fetchone()["unpaid_count"]
+    if unpaid > 0:
+        raise HTTPException(status_code=400, detail=f"Unpaid bill pending: You have {unpaid} unpaid bill(s). Please clear pending dues before subscribing or switching plans.")
+
+    cursor.execute("SELECT * FROM service_plan_master WHERE plan_id = ?", (plan_id,))
+    target_plan = cursor.fetchone()
+    if not target_plan or target_plan["plan_status"] != "Active":
+        raise HTTPException(status_code=400, detail="Plan is inactive or not found")
+
+    if cust["active_plan_id"] == plan_id:
+        raise HTTPException(status_code=400, detail="Customer is already subscribed to this plan")
+
+    is_switching = bool(cust["active_plan_id"])
+    prev_plan_name = None
+    if is_switching and cust["active_plan_id"]:
+        cursor.execute("SELECT * FROM service_plan_master WHERE plan_id = ?", (cust["active_plan_id"],))
+        prev_plan = cursor.fetchone()
+        if prev_plan:
+            prev_plan_name = prev_plan["plan_name"]
+            if cust["plan_subscribed_date"]:
+                try:
+                    sub_dt = datetime.strptime(cust["plan_subscribed_date"], "%Y-%m-%d %H:%M:%S")
+                    elapsed = (datetime.now() - sub_dt).days
+                    remaining = max(0, prev_plan["validity_days"] - elapsed)
+                    if remaining > 0 and not forfeit_existing_plan:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Active plan in progress: You have {remaining} day(s) remaining on '{prev_plan['plan_name']}'. Mid-cycle plan switching requires confirming forfeiture of remaining days and quota."
+                        )
+                except HTTPException:
+                    raise
+                except Exception:
+                    pass
+
+    base_charge = float(target_plan["monthly_charge"])
+    tax_amount = round(base_charge * 0.18, 2)
+    total_payable = round(base_charge + tax_amount, 2)
+    return target_plan, is_switching, prev_plan_name, base_charge, tax_amount, total_payable
+
+def finalize_plan_checkout(
+    cursor,
+    customer_id: str,
+    target_plan,
+    amount: float,
+    base_charge: float,
+    tax_amount: float,
+    payment_mode: str,
+    transaction_id: Optional[str] = None,
+):
+    """Record paid subscription invoice, payment master entry, and activate plan."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    bill_id = f"BILL-PLN-{uuid.uuid4().hex[:6].upper()}"
+    payment_id = f"PAY-{uuid.uuid4().hex[:8].upper()}"
+    txn_id = transaction_id or f"TXN-{random.randint(10000000, 99999999)}"
+    billing_month = f"{datetime.now().strftime('%Y-%m')}-PLN-{uuid.uuid4().hex[:4].upper()}"
+    due_date = (datetime.now() + timedelta(days=target_plan["validity_days"])).strftime("%Y-%m-%d")
+
+    cursor.execute("""
+    INSERT INTO bill_master
+    (bill_id, customer_id, billing_month, plan_charge, excess_charge, tax_amount, late_fee, total_amount, due_date, payment_status, paid_date)
+    VALUES (?, ?, ?, ?, 0.0, ?, 0.0, ?, ?, 'Paid', ?)
+    """, (bill_id, customer_id, billing_month, base_charge, tax_amount, amount, due_date, now_str))
+
+    cursor.execute("""
+    INSERT INTO payment_master
+    (payment_id, bill_id, customer_id, amount, payment_mode, transaction_id, payment_status, payment_date)
+    VALUES (?, ?, ?, ?, ?, ?, 'Success', ?)
+    """, (payment_id, bill_id, customer_id, amount, payment_mode, txn_id, now_str))
+
+    cursor.execute("""
+    UPDATE customer_master
+    SET active_plan_id = ?, plan_subscribed_date = ?, last_updated = ?
+    WHERE customer_id = ?
+    """, (target_plan["plan_id"], now_str, now_str, customer_id))
+
+    return bill_id, payment_id, txn_id, now_str
+
 @router.post("/checkout")
 def checkout_and_subscribe_plan(req: PlanCheckoutRequest, current_user: dict = Depends(get_current_user_from_token)):
     if req.simulate_failure:
@@ -170,91 +258,17 @@ def checkout_and_subscribe_plan(req: PlanCheckoutRequest, current_user: dict = D
     
     with get_db() as conn:
         cursor = conn.cursor()
-        
-        # 1. Customer verification
-        cursor.execute("SELECT account_status, active_plan_id, plan_subscribed_date FROM customer_master WHERE customer_id = ?", (req.customer_id,))
-        cust = cursor.fetchone()
-        if not cust:
-            raise HTTPException(status_code=404, detail="Customer not found")
-        
-        if cust["account_status"] != "Active":
-            raise HTTPException(status_code=400, detail="Account is not active")
-        
-        # 2. Check unpaid bills
-        cursor.execute("SELECT COUNT(*) as unpaid_count FROM bill_master WHERE customer_id = ? AND payment_status = 'Unpaid'", (req.customer_id,))
-        unpaid = cursor.fetchone()["unpaid_count"]
-        if unpaid > 0:
-            raise HTTPException(status_code=400, detail=f"Unpaid bill pending: You have {unpaid} unpaid bill(s). Please clear pending dues before subscribing or switching plans.")
-            
-        # 3. Check target plan
-        cursor.execute("SELECT * FROM service_plan_master WHERE plan_id = ?", (req.plan_id,))
-        target_plan = cursor.fetchone()
-        if not target_plan or target_plan["plan_status"] != "Active":
-            raise HTTPException(status_code=400, detail="Plan is inactive or not found")
-            
-        # 4. Check if already on this plan
-        if cust["active_plan_id"] == req.plan_id:
-            raise HTTPException(status_code=400, detail="Customer is already subscribed to this plan")
-            
-        # 5. Check if switching mid-cycle without confirmation
-        is_switching = bool(cust["active_plan_id"])
-        prev_plan_name = None
-        if is_switching and cust["active_plan_id"]:
-            cursor.execute("SELECT * FROM service_plan_master WHERE plan_id = ?", (cust["active_plan_id"],))
-            prev_plan = cursor.fetchone()
-            if prev_plan:
-                prev_plan_name = prev_plan["plan_name"]
-                if cust["plan_subscribed_date"]:
-                    try:
-                        sub_dt = datetime.strptime(cust["plan_subscribed_date"], "%Y-%m-%d %H:%M:%S")
-                        elapsed = (datetime.now() - sub_dt).days
-                        remaining = max(0, prev_plan["validity_days"] - elapsed)
-                        if remaining > 0 and not req.forfeit_existing_plan:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"Active plan in progress: You have {remaining} day(s) remaining on '{prev_plan['plan_name']}'. Mid-cycle plan switching requires confirming forfeiture of remaining days and quota."
-                            )
-                    except HTTPException:
-                        raise
-                    except Exception:
-                        pass
-        
-        # 6. Validate payment amount
-        base_charge = float(target_plan["monthly_charge"])
-        tax_amount = round(base_charge * 0.18, 2)
-        total_payable = round(base_charge + tax_amount, 2)
+        target_plan, is_switching, prev_plan_name, base_charge, tax_amount, total_payable = validate_plan_checkout(
+            cursor, req.customer_id, req.plan_id, bool(req.forfeit_existing_plan)
+        )
         
         # Accept either base price or base+GST with slight tolerance
         if abs(req.amount - total_payable) > 1.0 and abs(req.amount - base_charge) > 1.0:
             raise HTTPException(status_code=400, detail=f"Amount mismatch: Expected ₹{total_payable:.2f} (Plan ₹{base_charge:.2f} + 18% GST ₹{tax_amount:.2f}), received ₹{req.amount:.2f}")
-            
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        bill_id = f"BILL-PLN-{uuid.uuid4().hex[:6].upper()}"
-        payment_id = f"PAY-{uuid.uuid4().hex[:8].upper()}"
-        transaction_id = f"TXN-{random.randint(10000000, 99999999)}"
-        billing_month = f"{datetime.now().strftime('%Y-%m')}-PLN-{uuid.uuid4().hex[:4].upper()}"
-        due_date = (datetime.now() + timedelta(days=target_plan["validity_days"])).strftime("%Y-%m-%d")
-        
-        # Insert paid subscription invoice into bill_master (D4)
-        cursor.execute("""
-        INSERT INTO bill_master
-        (bill_id, customer_id, billing_month, plan_charge, excess_charge, tax_amount, late_fee, total_amount, due_date, payment_status, paid_date)
-        VALUES (?, ?, ?, ?, 0.0, ?, 0.0, ?, ?, 'Paid', ?)
-        """, (bill_id, req.customer_id, billing_month, base_charge, tax_amount, req.amount, due_date, now_str))
-        
-        # Insert payment record into payment_master (D5)
-        cursor.execute("""
-        INSERT INTO payment_master
-        (payment_id, bill_id, customer_id, amount, payment_mode, transaction_id, payment_status, payment_date)
-        VALUES (?, ?, ?, ?, ?, ?, 'Success', ?)
-        """, (payment_id, bill_id, req.customer_id, req.amount, req.payment_mode, transaction_id, now_str))
-        
-        # Update customer_master (D1)
-        cursor.execute("""
-        UPDATE customer_master
-        SET active_plan_id = ?, plan_subscribed_date = ?, last_updated = ?
-        WHERE customer_id = ?
-        """, (req.plan_id, now_str, now_str, req.customer_id))
+
+        bill_id, payment_id, transaction_id, now_str = finalize_plan_checkout(
+            cursor, req.customer_id, target_plan, req.amount, base_charge, tax_amount, req.payment_mode
+        )
 
     # Send Notification (D8)
     msg = (

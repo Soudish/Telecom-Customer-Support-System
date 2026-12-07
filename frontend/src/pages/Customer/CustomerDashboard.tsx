@@ -4,6 +4,7 @@ import { api } from '../../api/client';
 import { ServicePlan, UsageSummary, Bill, SupportTicket, FAQArticle } from '../../types';
 import { PaymentModal } from '../../components/PaymentModal';
 import { PlanCheckoutModal } from '../../components/PlanCheckoutModal';
+import { TicketTracker } from '../../components/TicketTracker';
 import {
   Wifi, Phone, MessageSquare, CreditCard, LifeBuoy, Search, AlertCircle,
   CheckCircle, ArrowUpRight, Clock, ShieldAlert, Sparkles, FileText, ChevronRight,
@@ -44,6 +45,8 @@ export const CustomerDashboard: React.FC = () => {
   const [itemizedBillData, setItemizedBillData] = useState<any | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isRefreshingTickets, setIsRefreshingTickets] = useState(false);
+  const [highlightedTicketId, setHighlightedTicketId] = useState<string | null>(null);
 
   // Load plans, usage, bills, tickets, FAQs
   const loadData = async () => {
@@ -77,6 +80,25 @@ export const CustomerDashboard: React.FC = () => {
   useEffect(() => {
     loadData();
   }, [user]);
+
+  const refreshTickets = async () => {
+    if (!user) return;
+    setIsRefreshingTickets(true);
+    try {
+      const updatedTickets = await api.getCustomerTickets(user.customer_id);
+      setTickets(updatedTickets);
+    } catch (err: any) {
+      console.error('Error refreshing tickets:', err);
+    } finally {
+      setIsRefreshingTickets(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!user || activeTab !== 'tickets') return;
+    const interval = setInterval(refreshTickets, 15000);
+    return () => clearInterval(interval);
+  }, [user, activeTab]);
 
   // Handle Plan Deactivation
   const handleConfirmDeactivate = async () => {
@@ -113,10 +135,13 @@ export const CustomerDashboard: React.FC = () => {
       });
       setStatusMsg({
         type: 'success',
-        text: `Ticket ${res.ticket_id} created! Priority: ${res.priority}. Assigned to: ${res.assigned_agent || 'Waiting in Queue'}`
+        text: `Ticket ${res.ticket_id} created! Priority: ${res.priority}. ${
+          res.assigned_agent ? 'Assigned to our support team.' : 'Placed in priority waiting queue.'
+        }`,
       });
       setTicketSubject('');
       setTicketDesc('');
+      setHighlightedTicketId(res.ticket_id);
       const updatedTickets = await api.getCustomerTickets(user.customer_id);
       setTickets(updatedTickets);
     } catch (err: any) {
@@ -138,6 +163,7 @@ export const CustomerDashboard: React.FC = () => {
   };
 
   const activePlan = plans.find((p) => p.plan_id === user?.active_plan_id);
+  const activeTicketCount = tickets.filter((t) => ['Open', 'In Progress', 'Waiting'].includes(t.status)).length;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -222,6 +248,15 @@ export const CustomerDashboard: React.FC = () => {
             >
               <Icon className="w-4 h-4" />
               <span>{tab.label}</span>
+              {tab.id === 'tickets' && activeTicketCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                    isActive ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-700'
+                  }`}
+                >
+                  {activeTicketCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -393,7 +428,11 @@ export const CustomerDashboard: React.FC = () => {
                 {tickets.slice(0, 3).map((t) => (
                   <div
                     key={t.ticket_id}
-                    className="p-4 rounded-2xl border border-slate-100 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    onClick={() => {
+                      setHighlightedTicketId(t.ticket_id);
+                      setActiveTab('tickets');
+                    }}
+                    className="p-4 rounded-2xl border border-slate-100 bg-slate-50/50 hover:border-blue-200 hover:bg-blue-50/30 transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-4"
                   >
                     <div>
                       <div className="flex items-center gap-2 mb-1">
@@ -415,7 +454,10 @@ export const CustomerDashboard: React.FC = () => {
                       </div>
                       <h4 className="text-sm font-semibold text-slate-900">{t.subject}</h4>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Assigned Agent: <span className="font-medium text-slate-700">{t.agent_name || 'In Queue'}</span>
+                        Status:{' '}
+                        <span className="font-medium text-slate-700">
+                          {t.is_assigned || t.assigned_time ? 'Assigned to Support Team' : 'In Waiting Queue'}
+                        </span>
                         {t.resolution_notes && (
                           <span className="block text-emerald-700 font-medium mt-1">
                             Notes: "{t.resolution_notes}"
@@ -818,7 +860,7 @@ export const CustomerDashboard: React.FC = () => {
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs h-fit">
             <h3 className="font-bold text-slate-900 text-base mb-1">Raise Support Ticket</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Our intelligent routing algorithm will assign your ticket to an engineer matching your category with the lowest open ticket count.
+              Our intelligent routing algorithm automatically routes your ticket to an available specialist desk.
             </p>
 
             <form onSubmit={handleRaiseTicket} className="space-y-3.5">
@@ -871,87 +913,13 @@ export const CustomerDashboard: React.FC = () => {
           </div>
 
           {/* Ticket list */}
-          <div className="lg:col-span-2 space-y-4">
-            <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs">
-              <h3 className="font-bold text-slate-900 text-base mb-1">Track Tickets</h3>
-              <p className="text-xs text-slate-500 mb-4">View resolution notes, assigned engineer details, and lifecycle timestamps</p>
-
-              {tickets.length === 0 ? (
-                <p className="text-xs text-slate-400 py-8 text-center">No tickets raised yet.</p>
-              ) : (
-                <div className="space-y-4">
-                  {tickets.map((t) => (
-                    <div
-                      key={t.ticket_id}
-                      className="p-5 rounded-2xl border border-slate-200 bg-white hover:border-slate-300 transition-all shadow-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-black text-slate-900">{t.ticket_id}</span>
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                            {t.category}
-                          </span>
-                          <span
-                            className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
-                              t.priority === 'High'
-                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                : t.priority === 'Medium'
-                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                : 'bg-slate-50 text-slate-700 border border-slate-200'
-                            }`}
-                          >
-                            {t.priority} Priority
-                          </span>
-                        </div>
-
-                        <span
-                          className={`text-xs font-bold px-3 py-1 rounded-full ${
-                            t.status === 'Resolved'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : t.status === 'In Progress'
-                              ? 'bg-amber-100 text-amber-800'
-                              : t.status === 'Waiting'
-                              ? 'bg-purple-100 text-purple-800'
-                              : 'bg-blue-100 text-blue-800'
-                          }`}
-                        >
-                          {t.status}
-                        </span>
-                      </div>
-
-                      <h4 className="text-sm font-bold text-slate-900 mb-1">{t.subject}</h4>
-                      <p className="text-xs text-slate-600 mb-3 leading-relaxed">{t.description}</p>
-
-                      <div className="p-3 bg-slate-50 rounded-xl text-xs space-y-1 border border-slate-100">
-                        <div className="flex justify-between">
-                          <span className="text-slate-500">Assigned Support Agent:</span>
-                          <span className="font-semibold text-slate-900">{t.agent_name || 'Waiting in assignment queue'}</span>
-                        </div>
-                        {t.agent_department && (
-                          <div className="flex justify-between">
-                            <span className="text-slate-500">Department:</span>
-                            <span className="text-slate-700">{t.agent_department}</span>
-                          </div>
-                        )}
-                        {t.resolution_notes && (
-                          <div className="pt-2 border-t border-slate-200">
-                            <span className="text-slate-500 block font-semibold text-[11px] uppercase mb-0.5">
-                              Agent Resolution Notes:
-                            </span>
-                            <p className="text-slate-800 italic">"{t.resolution_notes}"</p>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex justify-between items-center text-[11px] text-slate-400 mt-3 pt-2 border-t border-slate-100">
-                        <span>Created: {t.created_time}</span>
-                        <span>Updated: {t.last_updated}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+          <div className="lg:col-span-2">
+            <TicketTracker
+              tickets={tickets}
+              onRefresh={refreshTickets}
+              isRefreshing={isRefreshingTickets}
+              highlightedTicketId={highlightedTicketId}
+            />
           </div>
         </div>
       )}

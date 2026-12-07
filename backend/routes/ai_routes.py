@@ -81,7 +81,7 @@ def build_telecom_context(customer_id: Optional[str] = None) -> dict:
                 unpaid_bills = [dict(r) for r in cursor.fetchall()]
                 
                 # Open tickets
-                cursor.execute("SELECT ticket_id, category, subject, status, agent_id, resolution_notes FROM support_ticket WHERE customer_id = ? AND status IN ('Open', 'In Progress', 'Waiting')", (customer_id,))
+                cursor.execute("SELECT ticket_id, category, subject, status, resolution_notes FROM support_ticket WHERE customer_id = ? AND status IN ('Open', 'In Progress', 'Waiting')", (customer_id,))
                 open_tickets = [dict(r) for r in cursor.fetchall()]
                 
                 customer_info = {
@@ -194,7 +194,7 @@ def get_ai_config():
         "has_api_key": bool(key),
         "model": "gemini-1.5-flash",
         "system_name": "Aura Telecom AI Assistant",
-        "author": "Soudish Laha (Roll 13000124127)"
+        "author": "Soudish Laha"
     }
 
 @router.post("/config")
@@ -228,7 +228,7 @@ def chat_with_ai(req: AiChatRequest):
     # Prepare system instruction and context
     system_text = (
         "You are 'Aura', the intelligent, polite, and authoritative AI Customer Support Assistant for the Telecom Customer Support System.\n"
-        "Project Author: Soudish Laha (Roll 13000124127).\n\n"
+        "Project Author: Soudish Laha.\n\n"
         "You have direct real-time access to our verified telecom database:\n\n"
         f"### OFFICIAL SERVICE PLANS CATALOG:\n{json.dumps(context_data['plans'], indent=2)}\n\n"
         f"### OFFICIAL FAQ KNOWLEDGEBASE:\n{json.dumps(context_data['faqs'], indent=2)}\n\n"
